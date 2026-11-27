@@ -61,7 +61,7 @@ With the external converter installed, Zigbee2MQTT shows the router with:
 
 | Feature | What it does |
 |---|---|
-| **Light** | The gateway's RGB LED. Each of red, green and blue is only on or off, so it shows 7 colours: a colour picked in Home Assistant becomes the nearest of them. No brightness. On shows the last colour (white at first). Xiaomi's own app also sets it (blue while it runs). |
+| **Light** | The gateway's RGB LED. Each of red, green and blue is only on or off, so it shows 7 colours: a colour picked in Home Assistant becomes the nearest of them. No brightness: Zigbee2MQTT 2.14.3 still shows a slider, where 0 is off and any other value is on. On shows the last colour (white at first). Xiaomi's own app also sets it (blue while it runs). |
 | **Identify** | Blinks the LED white. |
 | **Action** `toggle` | A short press (under 2 s) of the gateway's button. Long presses stay Xiaomi's. |
 

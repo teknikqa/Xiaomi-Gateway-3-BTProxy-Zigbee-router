@@ -8,7 +8,8 @@ export default {
     vendor: 'Xiaomi',
     description: 'Xiaomi Gateway 3 as a Zigbee router',
     extend: [
-        // endpoint 1: the LED, on/off per colour channel, so no brightness
+        // endpoint 1: the LED, on/off per colour channel, so no brightness. Converters before brightness: false
+        // existed (26.125.0, Zigbee2MQTT 2.14.3) show a slider anyway: the host treats 0 as off, the rest as on.
         m.light({brightness: false, color: true, effect: false, powerOnBehavior: false}),
         m.identify(),
         // endpoint 2: the button. The host sends Toggle to the coordinator itself, and the chip may refuse bind requests.

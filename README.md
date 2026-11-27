@@ -2,7 +2,8 @@
 
 > **Zigbee2MQTT fork** of [dbuezas/Xiaomi-Gateway-3-BTProxy-Zigbee-router](https://github.com/dbuezas/Xiaomi-Gateway-3-BTProxy-Zigbee-router),
 > which targets ZHA. Experimental. Tested on a gateway with Zigbee2MQTT 2.14.3: joining, the automatic interview, the
-> light (on, off, colour), Identify and the button. Not tested yet: a gateway reboot, switching the router off, binding.
+> light (on, off, colour), Identify, the button, a gateway reboot, and switching the router off and on again. Not tested:
+> binding the button, a non-default base topic.
 
 A Home Assistant integration that puts both radios of a Xiaomi Gateway 3 (ZNDMWG03LM) to work in a
 standard Home Assistant setup:

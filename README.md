@@ -1,6 +1,7 @@
 # Xiaomi Gateway 3: Bluetooth proxy & Zigbee router
 
-[![Open your Home Assistant instance and open this repository in HACS.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=dbuezas&repository=Xiaomi-Gateway-3-BTProxy-Zigbee-router&category=integration)
+> **Zigbee2MQTT fork** of [dbuezas/Xiaomi-Gateway-3-BTProxy-Zigbee-router](https://github.com/dbuezas/Xiaomi-Gateway-3-BTProxy-Zigbee-router),
+> which targets ZHA. Experimental: the Zigbee router has not been tested with Zigbee2MQTT on a gateway yet.
 
 A Home Assistant integration that puts both radios of a Xiaomi Gateway 3 (ZNDMWG03LM) to work in a
 standard Home Assistant setup:
@@ -8,9 +9,9 @@ standard Home Assistant setup:
 - **Bluetooth proxy:** the gateway becomes an ESPHome-compatible Bluetooth proxy. Home Assistant uses
   it like any ESPHome proxy, for every Bluetooth device, not only Xiaomi ones (I use it for my eQ-3
   thermostats). The proxy runs on the gateway itself.
-- **Zigbee router:** the gateway's Zigbee chip joins your existing ZHA network as a router and extends
-  the mesh. In ZHA it is a named device: the gateway's LED as a colour light, an Identify button, and the gateway's
-  button as a Zigbee remote. This part runs on the gateway itself too.
+- **Zigbee router:** the gateway's Zigbee chip joins your existing Zigbee2MQTT network as a router and extends
+  the mesh. In Zigbee2MQTT it is a device with the gateway's LED as a colour light, Identify, and the gateway's
+  button as an action. This part runs on the gateway itself too.
 
 Both are optional and independent.
 
@@ -22,18 +23,22 @@ Both are optional and independent.
   Bluetooth chip, reset pin and boot scripts may differ and installing could harm them.
 - One of the gateway firmwares in the table below. The integration refuses any other one, and the switch script
   on the gateway does not start the proxy on any other one either (for example after a firmware update).
-- For the Zigbee router: ZHA with its own coordinator, and the Xiaomi Gateway 3 integration's Zigbee
-  mode set to **ZHA**. Devices paired to the gateway's own Zigbee network then need re-pairing to ZHA.
+- For the Zigbee router: Zigbee2MQTT 2.x with its own coordinator and the default base topic `zigbee2mqtt`, Home
+  Assistant's **MQTT** integration connected to the same broker (required even for the Bluetooth proxy alone), and
+  the Xiaomi Gateway 3 integration's Zigbee mode set to **ZHA** (that mode only serves the chip on TCP port 8888;
+  you do not need to run ZHA). Devices paired to the gateway's own Zigbee network then need re-pairing to
+  Zigbee2MQTT.
 - The gateway must reach Home Assistant on a TCP port: to install, Home Assistant serves the files from a
   short-lived HTTP server on a random port and the gateway downloads them. Fine for Home Assistant OS and host
   networking; with Docker bridge networking or a host firewall, the install keeps failing ("download ... failed").
 
 ## Install
 
-1. Click the button above (or add `https://github.com/dbuezas/Xiaomi-Gateway-3-BTProxy-Zigbee-router` as a custom repository in
-   HACS, category Integration) and download it.
-2. Restart Home Assistant.
-3. [![Add the integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=gw3_btproxy)
+1. Copy `custom_components/gw3_btproxy` into Home Assistant's `config/custom_components/`.
+2. Copy [`zigbee2mqtt/gw3_router.mjs`](zigbee2mqtt/gw3_router.mjs) into the `external_converters` folder next to
+   Zigbee2MQTT's `configuration.yaml`, then restart Zigbee2MQTT.
+3. Restart Home Assistant.
+4. [![Add the integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=gw3_btproxy)
    Enter the gateway's IP address (it is suggested if the Xiaomi Gateway 3 integration is set up).
 
 The integration copies the proxy and its two scripts to the gateway's `/data` and keeps them up to date.
@@ -45,47 +50,41 @@ The device "Xiaomi Gateway 3 radios" has three entities:
 | Entity | What it does |
 |---|---|
 | **Bluetooth proxy** (switch) | On: the proxy owns the gateway's BT chip; the integration adds it to ESPHome. Off: Xiaomi's own BT app runs, as before. |
-| **Zigbee router** (switch) | On: the gateway's Zigbee chip is a router in your ZHA network (it opens ZHA pairing for 2 minutes when it has to join). Off: it leaves ZHA and gets the gateway's own Zigbee network back. |
+| **Zigbee router** (switch) | On: the gateway's Zigbee chip is a router in your Zigbee2MQTT network (it permits joining for up to 2 minutes when it has to join). Off: it leaves that network and gets the gateway's own Zigbee network back. |
 | **Zigbee router state** (sensor) | `off`, `up` or `error`. After a gateway reboot the integration brings the router back by itself. |
 
 Both settings persist: the Bluetooth mode is saved on the gateway, the Zigbee router setting in the integration.
 
-### The router in ZHA
+### The router in Zigbee2MQTT
 
-ZHA shows the router as **Xiaomi Gateway 3 Zigbee router**, online, with these entities:
+With the external converter installed, Zigbee2MQTT shows the router with:
 
-| Entity | What it does |
+| Feature | What it does |
 |---|---|
-| **Light** | The gateway's RGB LED. Each of red, green and blue is only on or off, so it shows 7 colours: a colour picked in Home Assistant becomes the nearest of them. No brightness. On shows the last colour (white at first). Xiaomi's own app also sets it (blue while it runs). ZHA names it after the device, so I renamed mine to "LED". |
-| **Identify** (button) | Blinks the LED white. |
+| **Light** | The gateway's RGB LED. Each of red, green and blue is only on or off, so it shows 7 colours: a colour picked in Home Assistant becomes the nearest of them. No brightness. On shows the last colour (white at first). Xiaomi's own app also sets it (blue while it runs). |
+| **Identify** | Blinks the LED white. |
+| **Action** `toggle` | A short press (under 2 s) of the gateway's button. Long presses stay Xiaomi's. |
 
-The gateway's button (endpoint 2): a short press (under 2 s) sends an On/Off Toggle command. ZHA turns it into a
-`zha_event` (command `toggle`, endpoint 2) for automations. The command also goes to every device bound to that
-endpoint's On/Off cluster in ZHA, without WiFi or Home Assistant in the path. Long presses stay Xiaomi's. I tested
-the button with ZHA; I did not test bindings yet.
+Binding the button to other devices is untested.
 
-When ZHA does not know the router's current endpoints (it met the router before 0.5.0, as "unk_manufacturer
-unk_model", or an older layout), the integration asks ZHA once to read it again. ZHA's **Reconfigure** button does
+The first interview usually fails or finds nothing, because the router host starts only after the join. Once the host
+is up, the integration asks Zigbee2MQTT to interview the router again. The **Interview** button in Zigbee2MQTT does
 the same.
-
-The integration's device "Xiaomi Gateway 3 radios" has the gateway's MAC address and, once the router is up, the
-chip's Zigbee address as connections. Home Assistant links it by them with the Xiaomi Gateway 3 integration's device
-and with ZHA's.
 
 ### Going back to the gateway's own Zigbee network
 
-Before the chip first joins ZHA, switching the Zigbee router on saves a backup of the gateway's own Zigbee network
+Before the chip first joins Zigbee2MQTT, switching the Zigbee router on saves a backup of the gateway's own Zigbee network
 (zigpy open coordinator format, with the network key and the device list) to `/config/.storage/gw3_btproxy/`.
 The backup is read back and checked (same chip, same network, a network key) before anything else happens; if it
-fails, the chip does not join. Switching it off leaves ZHA and writes the newest backup of that chip back into it.
+fails, the chip does not join. Switching it off leaves the network and writes the newest backup of that chip back into it.
 Then set the Xiaomi Gateway 3 integration's Zigbee mode back to Mi Home. If your config folder is in git, ignore that
 folder: the backups hold the network key (the files are readable by their owner only).
 
-Safety checks: the switch refuses when ZHA uses this chip as its own radio, and does nothing when it is already
-off. If the chip joined ZHA with version 0.2.x, there is no backup: switching off then leaves it with no network
-(a notification says so), and its devices must be paired again in Mi Home.
+Safety checks: the switch refuses when Zigbee2MQTT uses this chip as its own adapter, and does nothing when it is
+already off. Without a backup, switching off leaves the chip with no network (a notification says so), and its
+devices must be paired again in Mi Home.
 
-Before removing the integration, switch the Zigbee router off: otherwise the chip stays a ZHA router that nothing
+Before removing the integration, switch the Zigbee router off: otherwise the chip stays a router that nothing
 brings back after the next gateway reboot.
 
 ### Firmwares
@@ -102,6 +101,7 @@ Updating the gateway firmware also flashes the Bluetooth chip. Not supported: ev
 watchdog and chip reset, and no hardware flow control: the gateway loses Bluetooth bytes; version 0.4.0 of this
 integration still supports 1.5.0_0026, 1.5.0_0102 and 1.5.1_0032), and 1.5.5, 1.5.6 (I could not get them to
 test). AlexxIT's integration lists 1.5.7 as untested; on my gateway it worked, including Zigbee in ZHA mode.
+These are the upstream author's tests, made with ZHA.
 
 On a firmware that is not in the list (also after a firmware update), the integration does not load, so its
 switches are gone, and the script does not start the proxy (Xiaomi's app keeps the Bluetooth chip). So before
@@ -111,7 +111,7 @@ If it is too late for that, by hand, over telnet:
 - `sh /data/gw3-btproxy.sh off`: Xiaomi's Bluetooth app (already the case on such a firmware).
 - In `/data/scripts/startup.sh`, remove the `gw3-btproxy.sh restore` line (or the file, if it holds only this hook;
   it also keeps telnet open).
-- Zigbee: the chip stays a router in your ZHA network. Remove the gateway from ZHA's devices. Its own network is
+- Zigbee: the chip stays a router in your network. Remove the gateway from Zigbee2MQTT's devices. Its own network is
   not restored by that: it is in the backup in `/config/.storage/gw3_btproxy/` (restore it with zigpy-cli, or
   install a tested firmware and use the switch); then set the Xiaomi Gateway 3 integration's Zigbee mode back to
   Mi Home. Without that, the gateway's own Zigbee devices need pairing again.
@@ -172,14 +172,14 @@ first (otherwise it answers NOT_JOINED). Two programs talk to it:
 
 - **The router host**, `gw3-btproxy zigbee` on the gateway, most of the time. It brings the network up, adds
   two endpoints and answers them: 1 the LED (Basic, Identify, On/Off, Level Control, Color Control), 2 the button
-  (an On/Off client, on its own endpoint marked as a switch: on the light's endpoint ZHA adds an "Opening" sensor
-  for it). It first checks that the chip
-  is a router in ZHA's network (the integration passes the extended PAN ID, PAN ID and channel); otherwise it resets
+  (an On/Off client, on its own endpoint marked as a switch). It first checks that the chip
+  is a router in Zigbee2MQTT's network (the integration passes the extended PAN ID, PAN ID and channel); otherwise it resets
   the chip and gives up. When its connection drops (openmiio_agent restarted), it connects again by itself. It uses
   about 3.3 MB of RAM. `gateway/gw3-zigbee.sh start|stop|status` runs it; its log goes to syslog (`<ZB>`).
-- **The integration**, with `bellows` (the library ZHA uses for these chips), to join, leave, back up and restore.
-  It stops the host first. Joining uses the well-known default trust center link key (`ZigBeeAlliance09`), as ZHA
-  expects.
+- **The integration**, with the `bellows` library, to join, leave, back up and restore. It reads the network and
+  permits joining over MQTT (`zigbee2mqtt/bridge/...`).
+  It stops the host first. Joining uses the well-known default trust center link key (`ZigBeeAlliance09`), as
+  Zigbee2MQTT expects.
 
 While nobody is connected, the chip keeps routing. After a gateway reboot the integration starts the host again
 within ~2 minutes (it needs Home Assistant and telnet for that).
@@ -206,3 +206,5 @@ binary against the source and how to run the proxy on another machine against th
 - `ha_ws.py`: a stdlib Home Assistant websocket client.
 
 `apitest.py` needs `pip install aioesphomeapi`.
+
+`uv run --no-project python tests/test_z2m.py` tests the MQTT side with Home Assistant faked.

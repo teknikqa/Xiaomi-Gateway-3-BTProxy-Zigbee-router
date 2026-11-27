@@ -6,7 +6,7 @@ CONF_ZIGBEE_ROUTER = "zigbee_router"  # option: keep the gateway's Zigbee chip r
 CONF_ZIGBEE_IEEE = "zigbee_ieee"  # data: the Zigbee chip's IEEE address, which added to this device's connections
 
 API_PORT = 6053  # ESPHome native API of gw3-btproxy
-ZIGBEE_PORT = 8888  # openmiio_agent serves the Zigbee chip here in ZHA mode
+ZIGBEE_PORT = 8888  # openmiio_agent serves the Zigbee chip here
 # shortcut: Zigbee2MQTT's default base topic only; add an option if someone changes mqtt.base_topic
 Z2M_TOPIC = "zigbee2mqtt"
 

@@ -152,7 +152,7 @@ class Gateway:
         return HostStatus.parse(lines[-1] if lines else "")
 
     async def zigbee_tcp(self) -> bool:
-        """openmiio_agent serves the Zigbee chip on TCP 8888 (Xiaomi Gateway 3 integration in ZHA mode)."""
+        """openmiio_agent serves the Zigbee chip on TCP 8888 (started by the Xiaomi Gateway 3 integration)."""
         return ":8888 " in await self.run("netstat -tln | grep :8888")
 
     async def install(self) -> bool:

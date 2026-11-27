@@ -165,7 +165,8 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
             raise HomeAssistantError(f"The gateway does not answer: {err}") from err
         if not tcp:
             raise HomeAssistantError(
-                "The gateway's Zigbee chip is not on TCP 8888. Set the Xiaomi Gateway 3 integration's Zigbee mode to ZHA."
+                "The gateway's Zigbee chip is not on TCP 8888. Check that the Xiaomi Gateway 3 integration is set up and "
+                "connected to the gateway (it starts openmiio_agent, which serves that port)."
             )
 
     async def _refuse_z2m_coordinator(self, chip: zigbee.Chip, net: zigbee.Network | None) -> None:
@@ -281,7 +282,7 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
                 await asyncio.wait_for(zigbee.restore(host, backup), 120)
                 message = (
                     f"The gateway's Zigbee chip has its own network back (from `{backup}`). To use it with "
-                    "Xiaomi's app again, set the Xiaomi Gateway 3 integration's Zigbee mode back to Mi Home."
+                    "Xiaomi's app again, reboot the gateway."
                 )
             else:
                 message = (

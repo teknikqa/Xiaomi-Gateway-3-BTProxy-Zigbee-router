@@ -24,9 +24,9 @@ Both are optional and independent.
 - One of the gateway firmwares in the table below. The integration refuses any other one, and the switch script
   on the gateway does not start the proxy on any other one either (for example after a firmware update).
 - For the Zigbee router: Zigbee2MQTT 2.x with its own coordinator and the default base topic `zigbee2mqtt`, Home
-  Assistant's **MQTT** integration connected to the same broker (required even for the Bluetooth proxy alone), and
-  the Xiaomi Gateway 3 integration's Zigbee mode set to **ZHA** (that mode only serves the chip on TCP port 8888;
-  you do not need to run ZHA). Devices paired to the gateway's own Zigbee network then need re-pairing to
+  Assistant's **MQTT** integration connected to the same broker (required even for the Bluetooth proxy alone). The
+  Xiaomi Gateway 3 integration (3.0 or later) has no Zigbee mode setting: it serves the chip on TCP port 8888 by
+  itself. Devices paired to the gateway's own Zigbee network then need re-pairing to
   Zigbee2MQTT.
 - The gateway must reach Home Assistant on a TCP port: to install, Home Assistant serves the files from a
   short-lived HTTP server on a random port and the gateway downloads them. Fine for Home Assistant OS and host
@@ -77,7 +77,7 @@ Before the chip first joins Zigbee2MQTT, switching the Zigbee router on saves a 
 (zigpy open coordinator format, with the network key and the device list) to `/config/.storage/gw3_btproxy/`.
 The backup is read back and checked (same chip, same network, a network key) before anything else happens; if it
 fails, the chip does not join. Switching it off leaves the network and writes the newest backup of that chip back into it.
-Then set the Xiaomi Gateway 3 integration's Zigbee mode back to Mi Home. If your config folder is in git, ignore that
+Then reboot the gateway. If your config folder is in git, ignore that
 folder: the backups hold the network key (the files are readable by their owner only).
 
 Safety checks: the switch refuses when Zigbee2MQTT uses this chip as its own adapter, and does nothing when it is
@@ -100,7 +100,7 @@ router. The Zigbee router's host on the gateway is tested on 1.5.4_0090 only.
 Updating the gateway firmware also flashes the Bluetooth chip. Not supported: everything before 1.5.4 (another
 watchdog and chip reset, and no hardware flow control: the gateway loses Bluetooth bytes; version 0.4.0 of this
 integration still supports 1.5.0_0026, 1.5.0_0102 and 1.5.1_0032), and 1.5.5, 1.5.6 (I could not get them to
-test). AlexxIT's integration lists 1.5.7 as untested; on my gateway it worked, including Zigbee in ZHA mode.
+test). AlexxIT's integration lists 1.5.7 as untested; on my gateway it worked, including Zigbee over TCP port 8888.
 These are the upstream author's tests, made with ZHA.
 
 On a firmware that is not in the list (also after a firmware update), the integration does not load, so its
@@ -113,8 +113,7 @@ If it is too late for that, by hand, over telnet:
   it also keeps telnet open).
 - Zigbee: the chip stays a router in your network. Remove the gateway from Zigbee2MQTT's devices. Its own network is
   not restored by that: it is in the backup in `/config/.storage/gw3_btproxy/` (restore it with zigpy-cli, or
-  install a tested firmware and use the switch); then set the Xiaomi Gateway 3 integration's Zigbee mode back to
-  Mi Home. Without that, the gateway's own Zigbee devices need pairing again.
+  install a tested firmware and use the switch); then reboot the gateway. Without that, the gateway's own Zigbee devices need pairing again.
 
 ### Xiaomi Bluetooth sensors
 
@@ -165,7 +164,7 @@ To undo, delete `/data/scripts/startup.sh`.
 
 ### Zigbee
 
-In ZHA mode, openmiio_agent serves the gateway's Zigbee chip (EmberZNet 6.6.2 NCP, EZSP v7) on TCP port
+openmiio_agent (started by the Xiaomi Gateway 3 integration) serves the gateway's Zigbee chip (EmberZNet 6.6.2 NCP, EZSP v7) on TCP port
 8888, one connection at a time. Every connection resets the chip. The chip keeps its network across resets, but
 like every NCP it only brings it up when a host calls `networkInit`, with stack profile 2 and security level 5 set
 first (otherwise it answers NOT_JOINED). Two programs talk to it:

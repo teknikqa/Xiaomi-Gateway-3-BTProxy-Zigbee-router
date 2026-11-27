@@ -1,4 +1,4 @@
-"""Run the gateway's Zigbee chip (EmberZNet NCP, EZSP) as a router in the ZHA network, via bellows.
+"""Run the gateway's Zigbee chip (EmberZNet NCP, EZSP) as a router in the Zigbee2MQTT network, via bellows.
 
 Connecting to the chip always resets it. Once joined, it routes on its own; after a reset it needs a
 networkInit, with stack profile 2 and security level 5 set first (otherwise it answers NOT_JOINED).
@@ -12,16 +12,18 @@ import json
 import logging
 import os
 import socket
-import sqlite3
 import time
+import uuid
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 
-from .const import ZIGBEE_PORT
+from .const import Z2M_TOPIC, ZIGBEE_PORT
 
 _LOGGER = logging.getLogger(__name__)
+
+MQTT_TIMEOUT = 10
 
 
 @dataclass
@@ -44,25 +46,71 @@ def chip_lock(host: str) -> asyncio.Lock:
     return _LOCKS.setdefault(host, asyncio.Lock())
 
 
-async def zha_network(hass: HomeAssistant) -> Network:
-    """Channel, PAN ID and extended PAN ID of the running ZHA network."""
-    try:
-        from homeassistant.components.zha.helpers import get_zha_gateway
+async def _mqtt_message(hass: HomeAssistant, topic: str, wanted=lambda data: True, publish=None):
+    """The first JSON message on `topic` that `wanted` accepts (retained ones arrive at once).
+    `publish` is a (topic, payload) to send once subscribed."""
+    from homeassistant.components import mqtt
 
-        info = get_zha_gateway(hass).application_controller.state.network_info
-        return Network(int(info.channel), int(info.pan_id), str(info.extended_pan_id))
-    except Exception as err:  # noqa: BLE001  ZHA internals change between releases
-        _LOGGER.debug("ZHA gateway API unavailable (%r), reading the ZHA network backup", err)
-    return await hass.async_add_executor_job(_zha_network_from_backup, hass.config.path("zigbee.db"))
+    if not await mqtt.async_wait_for_mqtt_client(hass):
+        raise ZigbeeError("the MQTT integration is not set up or not connected")
+    found = asyncio.get_running_loop().create_future()
+
+    @callback
+    def received(msg) -> None:
+        try:
+            data = json.loads(msg.payload)
+        except ValueError:
+            return
+        if not found.done() and wanted(data):
+            found.set_result(data)
+
+    unsubscribe = await mqtt.async_subscribe(hass, topic, received)
+    try:
+        if publish:
+            await mqtt.async_publish(hass, publish[0], json.dumps(publish[1]))
+        return await asyncio.wait_for(found, MQTT_TIMEOUT)
+    except TimeoutError:
+        raise ZigbeeError(f"Zigbee2MQTT sent nothing on {topic} within {MQTT_TIMEOUT} s") from None
+    finally:
+        unsubscribe()
+
+
+async def z2m_network(hass: HomeAssistant) -> Network:
+    """Channel, PAN ID and extended PAN ID of the Zigbee2MQTT network."""
+    info = await _mqtt_message(hass, f"{Z2M_TOPIC}/bridge/info")
+    try:
+        net = info["network"]
+        # "0x00124b0012345678" -> "00:12:4b:00:12:34:56:78": same byte order, the form bellows and the host use
+        raw = bytes.fromhex(net["extended_pan_id"].removeprefix("0x"))
+        if len(raw) != 8:
+            raise ValueError("extended PAN id is not 8 bytes")
+        return Network(int(net["channel"]), int(net["pan_id"]), raw.hex(":"))
+    except (KeyError, TypeError, ValueError, AttributeError) as err:
+        raise ZigbeeError(f"unexpected network in {Z2M_TOPIC}/bridge/info: {err!r}") from err
+
+
+async def z2m_permit_join(hass: HomeAssistant, seconds: int) -> None:
+    """Open (0: close) pairing, and wait until Zigbee2MQTT says it did."""
+    transaction = uuid.uuid4().hex
+    answer = await _mqtt_message(
+        hass,
+        f"{Z2M_TOPIC}/bridge/response/permit_join",
+        lambda data: data.get("transaction") == transaction,
+        (f"{Z2M_TOPIC}/bridge/request/permit_join", {"time": seconds, "transaction": transaction}),
+    )
+    if answer.get("status") != "ok":
+        raise ZigbeeError(f"Zigbee2MQTT refused to change pairing: {answer.get('error')}")
 
 
 HOST_MODEL = "Gateway 3 Zigbee router"  # the model the router host's Basic cluster reports (btproxy/zigbee.go)
 
 
-def _knows_host(device) -> bool:
-    """ZHA has read the host's current endpoints: the LED with colour on 1, the button on 2 (btproxy/zigbee.go)."""
-    led, button = device.endpoints.get(1), device.endpoints.get(2)
-    return device.model == HOST_MODEL and led is not None and 0x0300 in led.in_clusters and button is not None
+def _knows_host(device: dict) -> bool:
+    """Zigbee2MQTT has read the host's current endpoints: the LED with colour on 1, the button on 2
+    (btproxy/zigbee.go)."""
+    endpoints = device.get("endpoints") or {}
+    led = (endpoints.get("1") or {}).get("clusters", {}).get("input", [])
+    return device.get("model_id") == HOST_MODEL and "lightingColorCtrl" in led and "2" in endpoints
 
 
 def host_args(net: Network) -> str:
@@ -70,38 +118,24 @@ def host_args(net: Network) -> str:
     return f"{net.extended_pan_id} {net.pan_id} {net.channel}"
 
 
-def zha_reinterview(hass: HomeAssistant, ieee: str) -> bool:
-    """Let ZHA read the router again when it does not know the host's endpoints yet (it met the router before the
-    host had them, or an older host's; the same as the Reconfigure button). False when ZHA could not be asked (try
-    again later)."""
-    try:
-        import zigpy.types
-        from homeassistant.components.zha.helpers import get_zha_gateway
+async def z2m_reinterview(hass: HomeAssistant, ieee: str) -> bool:
+    """Let Zigbee2MQTT interview the router again when it does not know the host's endpoints yet (its first
+    interview runs while the host is stopped). False when it could not be asked (try again later)."""
+    from homeassistant.components import mqtt
 
-        gateway = get_zha_gateway(hass)
-        key = zigpy.types.EUI64.convert(ieee)
-        device = gateway.application_controller.devices.get(key)
-        if device is not None and not _knows_host(device):
-            _LOGGER.info("Asking ZHA to read the gateway's Zigbee router (%s) again", ieee)
-            hass.async_create_task(gateway.async_reinterview_device(key))
+    address = "0x" + _ieee_tag(ieee)
+    try:
+        devices = await _mqtt_message(hass, f"{Z2M_TOPIC}/bridge/devices")
+        device = next((d for d in devices if d.get("ieee_address") == address), None)
+        if device is None or device.get("interview_state") == "IN_PROGRESS":
+            return False  # Zigbee2MQTT refuses a second interview while one runs
+        if not _knows_host(device):
+            _LOGGER.info("Asking Zigbee2MQTT to interview the gateway's Zigbee router (%s) again", address)
+            await mqtt.async_publish(hass, f"{Z2M_TOPIC}/bridge/request/device/interview", json.dumps({"id": address}))
         return True
-    except Exception as err:  # noqa: BLE001  ZHA internals change between releases
-        _LOGGER.debug("Could not ask ZHA to read the router again (%r); its Reconfigure button does it", err)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("Could not ask for a new interview (%r); Zigbee2MQTT's interview button does it", err)
         return False
-
-
-def _zha_network_from_backup(path: str) -> Network:
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    try:
-        tables = [r[0] for r in db.execute("select name from sqlite_master where name like 'network_backups_v%'")]
-        if not tables:
-            raise ZigbeeError("ZHA is not set up")
-        table = max(tables, key=lambda n: int(n.rsplit("_v", 1)[1]))
-        (raw,) = db.execute(f"select backup_json from {table} order by id desc limit 1").fetchone()  # noqa: S608
-    finally:
-        db.close()
-    info = json.loads(raw)["network_info"]
-    return Network(int(info["channel"]), int(info["pan_id"], 16), info["extended_pan_id"])
 
 
 def _ezsp(host: str):
@@ -211,18 +245,17 @@ async def leave(host: str, net: Network | None) -> bool:
         await ezsp.disconnect()
 
 
-async def zha_uses_chip(hass: HomeAssistant, host: str) -> bool:
-    """ZHA's own radio is this chip (Xiaomi Gateway 3 integration's ZHA mode used as ZHA's coordinator)."""
-    for entry in hass.config_entries.async_entries("zha"):
-        url = urlparse(str((entry.data.get("device") or {}).get("path", "")))
-        try:
-            if url.port != ZIGBEE_PORT or not url.hostname:
-                continue
-        except ValueError:
-            continue
-        if url.hostname == host or await hass.async_add_executor_job(_same_host, url.hostname, host):
-            return True
-    return False
+async def z2m_uses_chip(hass: HomeAssistant, host: str) -> bool:
+    """Zigbee2MQTT's own adapter is this chip (its serial port is tcp://<gateway>:8888)."""
+    try:
+        info = await _mqtt_message(hass, f"{Z2M_TOPIC}/bridge/info")
+        url = urlparse(str(info["config"]["serial"]["port"]))
+        if url.port != ZIGBEE_PORT or not url.hostname:
+            return False
+    except Exception as err:  # noqa: BLE001  unknown; joining needs z2m_network(), which then fails
+        _LOGGER.debug("Could not read Zigbee2MQTT's serial port: %r", err)
+        return False
+    return url.hostname == host or await hass.async_add_executor_job(_same_host, url.hostname, host)
 
 
 def _same_host(a: str, b: str) -> bool:
@@ -233,7 +266,7 @@ def _same_host(a: str, b: str) -> bool:
 
 
 # ---------- backup / restore of the chip's own (Xiaomi) network ----------
-# Before the chip first joins ZHA it is the coordinator of the gateway's own Zigbee network. A zigpy backup of that
+# Before the chip first joins Zigbee2MQTT's network it is the coordinator of the gateway's own Zigbee network. A zigpy backup of that
 # network (open coordinator format, with the network key) is saved as a file; switching the router off writes the
 # newest backup back, so the chip is the coordinator of its old network again.
 

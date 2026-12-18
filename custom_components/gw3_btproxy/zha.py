@@ -57,6 +57,9 @@ class Zha:
         if not hass.services.has_service("zha", "permit"):
             raise HomeAssistantError("ZHA is not set up")
 
+    async def install(self, hass: HomeAssistant) -> None:
+        """ZHA needs nothing installed."""
+
     async def network(self, hass: HomeAssistant) -> Network:
         """Channel, PAN ID and extended PAN ID of the running ZHA network."""
         try:

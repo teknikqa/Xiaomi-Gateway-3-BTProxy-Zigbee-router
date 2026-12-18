@@ -1,5 +1,5 @@
 // Zigbee2MQTT external converter for the Xiaomi Gateway 3 running as a router (btproxy/zigbee.go).
-// Copy it to the `external_converters` folder next to Zigbee2MQTT's configuration.yaml, then restart Zigbee2MQTT.
+// The integration sends it to Zigbee2MQTT (bridge/request/converter/save) when the router is switched on.
 import * as m from 'zigbee-herdsman-converters/lib/modernExtend';
 
 export default {

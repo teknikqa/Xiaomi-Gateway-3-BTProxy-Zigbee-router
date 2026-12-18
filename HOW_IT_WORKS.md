@@ -45,8 +45,10 @@ opens pairing with `bridge/request/permit_join` (and waits for its answer), and 
 `serial.port` is this gateway's port 8888 or ZHA uses it. Home Assistant's MQTT integration must be connected to the
 broker.
 
-The external converter [`zigbee2mqtt/gw3_router.mjs`](zigbee2mqtt/gw3_router.mjs) gives it the model
-`ZNDMWG03LM-router` with these features:
+The external converter [`gw3_router.mjs`](custom_components/gw3_btproxy/gw3_router.mjs) gives it the model
+`ZNDMWG03LM-router`. The integration sends it to Zigbee2MQTT (`bridge/request/converter/save`, which writes it to the
+`external_converters` folder and loads it) when the router is switched on, unless `bridge/converters` already lists
+the same code. Its features:
 
 | Feature | What it does |
 |---|---|

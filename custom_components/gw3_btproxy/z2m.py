@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import pathlib
 import uuid
 from urllib.parse import urlparse
 
@@ -19,6 +20,7 @@ from .zigbee import HOST_MODEL, Network, ZigbeeError, same_host
 _LOGGER = logging.getLogger(__name__)
 
 MQTT_TIMEOUT = 10
+CONVERTER = "gw3_router.mjs"  # next to this file: the router's Zigbee2MQTT converter
 
 
 def _knows_host(device: dict) -> bool:
@@ -68,6 +70,27 @@ class Z2M:
 
         if not await mqtt.async_wait_for_mqtt_client(hass):
             raise HomeAssistantError("The MQTT integration is not set up or not connected")
+
+    async def install(self, hass: HomeAssistant) -> None:
+        """Have Zigbee2MQTT load the router's converter (it saves it in its external_converters folder), unless it
+        already has this exact code."""
+        code = await hass.async_add_executor_job(pathlib.Path(__file__).with_name(CONVERTER).read_text)
+        try:
+            saved = await self._message(hass, f"{self.topic}/bridge/converters")
+        except ZigbeeError:  # never published: Zigbee2MQTT is not running, and the save below fails with that
+            saved = []
+        if any(c.get("name") == CONVERTER and c.get("code") == code for c in saved):
+            return
+        transaction = uuid.uuid4().hex
+        answer = await self._message(
+            hass,
+            f"{self.topic}/bridge/response/converter/save",
+            lambda data: data.get("transaction") == transaction,
+            (f"{self.topic}/bridge/request/converter/save", {"name": CONVERTER, "code": code, "transaction": transaction}),
+        )
+        if answer.get("status") != "ok":
+            raise ZigbeeError(f"Zigbee2MQTT refused the converter: {answer.get('error')}")
+        _LOGGER.info("Installed the converter %s in Zigbee2MQTT", CONVERTER)
 
     async def network(self, hass: HomeAssistant) -> Network:
         """Channel, PAN ID and extended PAN ID of the Zigbee2MQTT network."""
@@ -120,6 +143,7 @@ class Z2M:
             if device is None or device.get("interview_state") == "IN_PROGRESS":
                 return False  # Zigbee2MQTT refuses a second interview while one runs
             if not _knows_host(device):
+                await self.install(hass)  # the converter may be missing too (a new Zigbee2MQTT install)
                 _LOGGER.info("Asking Zigbee2MQTT to interview the gateway's Zigbee router (%s) again", address)
                 await mqtt.async_publish(hass, f"{self.topic}/bridge/request/device/interview", json.dumps({"id": address}))
             return True

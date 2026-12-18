@@ -1,4 +1,4 @@
-"""Run the gateway's Zigbee chip (EmberZNet NCP, EZSP) as a router in the ZHA network, via bellows.
+"""Run the gateway's Zigbee chip (EmberZNet NCP, EZSP) as a router in a ZHA or Zigbee2MQTT network, via bellows.
 
 Connecting to the chip always resets it. Once joined, it routes on its own; after a reset it needs a
 networkInit, with stack profile 2 and security level 5 set first (otherwise it answers NOT_JOINED).
@@ -12,10 +12,8 @@ import json
 import logging
 import os
 import socket
-import sqlite3
 import time
 from dataclasses import dataclass
-from urllib.parse import urlparse
 
 from homeassistant.core import HomeAssistant
 
@@ -44,64 +42,12 @@ def chip_lock(host: str) -> asyncio.Lock:
     return _LOCKS.setdefault(host, asyncio.Lock())
 
 
-async def zha_network(hass: HomeAssistant) -> Network:
-    """Channel, PAN ID and extended PAN ID of the running ZHA network."""
-    try:
-        from homeassistant.components.zha.helpers import get_zha_gateway
-
-        info = get_zha_gateway(hass).application_controller.state.network_info
-        return Network(int(info.channel), int(info.pan_id), str(info.extended_pan_id))
-    except Exception as err:  # noqa: BLE001  ZHA internals change between releases
-        _LOGGER.debug("ZHA gateway API unavailable (%r), reading the ZHA network backup", err)
-    return await hass.async_add_executor_job(_zha_network_from_backup, hass.config.path("zigbee.db"))
-
-
 HOST_MODEL = "Gateway 3 Zigbee router"  # the model the router host's Basic cluster reports (btproxy/zigbee.go)
-
-
-def _knows_host(device) -> bool:
-    """ZHA has read the host's current endpoints: the LED with colour on 1, the button on 2 (btproxy/zigbee.go)."""
-    led, button = device.endpoints.get(1), device.endpoints.get(2)
-    return device.model == HOST_MODEL and led is not None and 0x0300 in led.in_clusters and button is not None
 
 
 def host_args(net: Network) -> str:
     """gw3-zigbee.sh start arguments: the network the host must find the chip routing for."""
     return f"{net.extended_pan_id} {net.pan_id} {net.channel}"
-
-
-def zha_reinterview(hass: HomeAssistant, ieee: str) -> bool:
-    """Let ZHA read the router again when it does not know the host's endpoints yet (it met the router before the
-    host had them, or an older host's; the same as the Reconfigure button). False when ZHA could not be asked (try
-    again later)."""
-    try:
-        import zigpy.types
-        from homeassistant.components.zha.helpers import get_zha_gateway
-
-        gateway = get_zha_gateway(hass)
-        key = zigpy.types.EUI64.convert(ieee)
-        device = gateway.application_controller.devices.get(key)
-        if device is not None and not _knows_host(device):
-            _LOGGER.info("Asking ZHA to read the gateway's Zigbee router (%s) again", ieee)
-            hass.async_create_task(gateway.async_reinterview_device(key))
-        return True
-    except Exception as err:  # noqa: BLE001  ZHA internals change between releases
-        _LOGGER.debug("Could not ask ZHA to read the router again (%r); its Reconfigure button does it", err)
-        return False
-
-
-def _zha_network_from_backup(path: str) -> Network:
-    db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
-    try:
-        tables = [r[0] for r in db.execute("select name from sqlite_master where name like 'network_backups_v%'")]
-        if not tables:
-            raise ZigbeeError("ZHA is not set up")
-        table = max(tables, key=lambda n: int(n.rsplit("_v", 1)[1]))
-        (raw,) = db.execute(f"select backup_json from {table} order by id desc limit 1").fetchone()  # noqa: S608
-    finally:
-        db.close()
-    info = json.loads(raw)["network_info"]
-    return Network(int(info["channel"]), int(info["pan_id"], 16), info["extended_pan_id"])
 
 
 def _ezsp(host: str):
@@ -213,21 +159,7 @@ async def leave(host: str, net: Network | None) -> bool:
         await ezsp.disconnect()
 
 
-async def zha_uses_chip(hass: HomeAssistant, host: str) -> bool:
-    """ZHA's own radio is this chip (Xiaomi Gateway 3 integration's ZHA mode used as ZHA's coordinator)."""
-    for entry in hass.config_entries.async_entries("zha"):
-        url = urlparse(str((entry.data.get("device") or {}).get("path", "")))
-        try:
-            if url.port != ZIGBEE_PORT or not url.hostname:
-                continue
-        except ValueError:
-            continue
-        if url.hostname == host or await hass.async_add_executor_job(_same_host, url.hostname, host):
-            return True
-    return False
-
-
-def _same_host(a: str, b: str) -> bool:
+def same_host(a: str, b: str) -> bool:
     try:
         return socket.gethostbyname(a) == socket.gethostbyname(b)
     except OSError:
@@ -235,7 +167,7 @@ def _same_host(a: str, b: str) -> bool:
 
 
 # ---------- backup / restore of the chip's own (Xiaomi) network ----------
-# Before the chip first joins ZHA it is the coordinator of the gateway's own Zigbee network. A zigpy backup of that
+# Before the chip first joins a network it is the coordinator of the gateway's own Zigbee network. A zigpy backup of that
 # network (open coordinator format, with the network key) is saved as a file; switching the router off writes the
 # newest backup back, so the chip is the coordinator of its old network again.
 

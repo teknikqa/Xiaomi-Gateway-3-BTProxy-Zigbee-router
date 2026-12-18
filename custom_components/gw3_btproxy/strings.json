@@ -3,9 +3,20 @@
     "step": {
       "user": {
         "title": "Xiaomi Gateway 3",
-        "description": "IP address of the gateway. Telnet must be open; the Xiaomi Gateway 3 integration opens it.",
+        "description": "IP address of the gateway. Telnet must be open; the Xiaomi Gateway 3 integration opens it. The Zigbee router (a switch, off at first) joins the network you pick here; changing it later means switching the router off and adding this gateway again.",
         "data": {
-          "host": "Host"
+          "host": "Host",
+          "zigbee_stack": "Zigbee network of the router"
+        }
+      },
+      "z2m": {
+        "title": "Zigbee2MQTT",
+        "description": "Home Assistant's MQTT integration must be connected to the broker Zigbee2MQTT uses.",
+        "data": {
+          "z2m_base_topic": "Base topic"
+        },
+        "data_description": {
+          "z2m_base_topic": "Zigbee2MQTT's mqtt.base_topic setting, zigbee2mqtt by default."
         }
       }
     },
@@ -17,6 +28,14 @@
     },
     "abort": {
       "already_configured": "This gateway is already set up."
+    }
+  },
+  "selector": {
+    "zigbee_stack": {
+      "options": {
+        "zha": "ZHA",
+        "z2m": "Zigbee2MQTT"
+      }
     }
   },
   "entity": {

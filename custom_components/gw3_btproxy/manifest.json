@@ -3,6 +3,7 @@
   "name": "Xiaomi Gateway 3 BT proxy & Zigbee router",
   "after_dependencies": [
     "esphome",
+    "mqtt",
     "zha"
   ],
   "codeowners": [
@@ -13,6 +14,8 @@
   "integration_type": "device",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/dbuezas/Xiaomi-Gateway-3-BTProxy-Zigbee-router/issues",
-  "requirements": [],
+  "requirements": [
+    "bellows"
+  ],
   "version": "1.1.1"
 }

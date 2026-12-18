@@ -19,8 +19,19 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from . import zigbee
-from .const import CONF_ZIGBEE_IEEE, CONF_ZIGBEE_ROUTER, DOMAIN, UPDATE_INTERVAL
+from .const import (
+    CONF_Z2M_TOPIC,
+    CONF_ZIGBEE_IEEE,
+    CONF_ZIGBEE_ROUTER,
+    CONF_ZIGBEE_STACK,
+    DEFAULT_Z2M_TOPIC,
+    DOMAIN,
+    STACK_Z2M,
+    UPDATE_INTERVAL,
+)
 from .gateway import Gateway, GatewayError, HostStatus
+from .z2m import Z2M
+from .zha import Zha
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,6 +43,13 @@ ROUTER_ERROR = "error"
 CHIP_TIMEOUT = 90
 PERMIT_SECONDS = 120
 RETRY_MAX = 3600  # failed router restores are retried after 4, 8, 16 ... minutes, at most every hour
+
+
+def create_backend(entry: ConfigEntry) -> Zha | Z2M:
+    """The Zigbee network the router joins, as chosen when the entry was set up (entries from before: ZHA)."""
+    if entry.data.get(CONF_ZIGBEE_STACK) == STACK_Z2M:
+        return Z2M(entry.data.get(CONF_Z2M_TOPIC, DEFAULT_Z2M_TOPIC))
+    return Zha()
 
 
 def _reason(err: BaseException) -> str:
@@ -47,13 +65,14 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
         )
         self.entry = entry
         self.gateway = gateway
+        self.backend = create_backend(entry)
         self.version = version  # the host on the gateway is restarted when it runs another version
         self.zigbee_lock = zigbee.chip_lock(gateway.host)
         self._router_state = ROUTER_OFF
         self._router_fails = 0
         self._router_retry_at = 0.0
-        self._router_left = False  # the chip left ZHA but its own network was not restored yet
-        self._interviewed_pid: str | None = None  # host process ZHA was last asked to read the router for
+        self._router_left = False  # the chip left the network but its own was not restored yet
+        self._interviewed_pid: str | None = None  # host process the backend was last asked to interview the router for
 
     @property
     def router_option(self) -> bool:
@@ -79,7 +98,7 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
 
     async def _ensure_router(self) -> str:
         if not self.router_option or self._router_left:
-            return self._router_now()  # left ZHA, own network not restored: switching off again retries the restore
+            return self._router_now()  # left the network, own one not restored: switching off again retries the restore
         if self.zigbee_lock.locked():
             # a switch action (this instance's, or the old one's after a reload) runs; "off" is not known to be true
             return ROUTER_ERROR if self._router_state == ROUTER_OFF else self._router_state
@@ -87,9 +106,9 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
             return ROUTER_ERROR
         async with self.zigbee_lock:
             try:
-                if await zigbee.zha_uses_chip(self.hass, self.gateway.host):
-                    await self._stop_host()  # it would keep the chip's only connection from ZHA
-                    raise zigbee.ZigbeeError("ZHA uses this chip as its own radio")
+                if await self.backend.uses_chip(self.hass, self.gateway.host):
+                    await self._stop_host()  # it would keep the chip's only connection from the network's own radio
+                    raise zigbee.ZigbeeError(f"{self.backend.name} uses this chip as its own radio")
                 await self._ensure_agent(zigbee.ZigbeeError)  # nothing else starts it after a gateway reboot
                 host = await self.gateway.zigbee_host("status")
                 if not host.running or host.version != self.version:
@@ -103,8 +122,8 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
                 self._router_fails = 0
                 self._router_state = ROUTER_UP if host.state == "up" else ROUTER_ERROR
                 if host.state == "up":
-                    self._link_zha(host.ieee)
-                    self._reinterview(host)
+                    self._link_zigbee(host.ieee)
+                    await self._reinterview(host)
                 else:
                     _LOGGER.debug("Zigbee router host on %s: %s %s", self.gateway.host, host.state, host.detail)
             except Exception as err:  # noqa: BLE001
@@ -116,11 +135,11 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
         return self._router_state
 
     async def _start_host(self, restart: bool = False) -> HostStatus:
-        """Start the router host for ZHA's network (the chip lock is held). It gives up unless the chip is a router in
-        that network, and then resets the chip. A host that gave up is started again by the poll, after a backoff."""
-        if await zigbee.zha_uses_chip(self.hass, self.gateway.host):
-            raise zigbee.ZigbeeError("ZHA uses this chip as its own radio")
-        net = await zigbee.zha_network(self.hass)
+        """Start the router host for the chosen network (the chip lock is held). It gives up unless the chip is a router
+        in that network, and then resets the chip. A host that gave up is started again by the poll, after a backoff."""
+        if await self.backend.uses_chip(self.hass, self.gateway.host):
+            raise zigbee.ZigbeeError(f"{self.backend.name} uses this chip as its own radio")
+        net = await self.backend.network(self.hass)
         if restart:
             await self._stop_host()
         _LOGGER.info("Starting the Zigbee router host on %s", self.gateway.host)
@@ -135,9 +154,10 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
         if host.running:
             raise HomeAssistantError("The Zigbee router host on the gateway does not stop")
 
-    def _link_zha(self, ieee: str) -> None:
+    def _link_zigbee(self, ieee: str) -> None:
         """Keep the chip's IEEE address and add it to this device's connections: Home Assistant then links this device
-        with ZHA's device for the chip (and, by the gateway's MAC, with the Xiaomi Gateway 3 integration's)."""
+        with ZHA's device for the chip, if ZHA has it (and, by the gateway's MAC, with the Xiaomi Gateway 3
+        integration's)."""
         if not ieee or self.entry.data.get(CONF_ZIGBEE_IEEE) == ieee:
             return
         self.hass.config_entries.async_update_entry(self.entry, data={**self.entry.data, CONF_ZIGBEE_IEEE: ieee})
@@ -147,9 +167,9 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
             connections={(dr.CONNECTION_NETWORK_MAC, self.entry.unique_id), (dr.CONNECTION_ZIGBEE, ieee)},
         )
 
-    def _reinterview(self, host: HostStatus) -> None:
-        """Once per host process: let ZHA read the router again if it does not know the host's endpoints."""
-        if host.pid != self._interviewed_pid and host.ieee and zigbee.zha_reinterview(self.hass, host.ieee):
+    async def _reinterview(self, host: HostStatus) -> None:
+        """Once per host process: have the network read the router again if it does not know the host's endpoints."""
+        if host.pid != self._interviewed_pid and host.ieee and await self.backend.reinterview(self.hass, host.ieee):
             self._interviewed_pid = host.pid
 
     def _set_option(self, on: bool) -> None:
@@ -157,8 +177,8 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
 
     async def _check_chip_reachable(self) -> None:
         hass, host = self.hass, self.gateway.host
-        if await zigbee.zha_uses_chip(hass, host):
-            raise HomeAssistantError("ZHA uses this chip as its own radio; it cannot also be a router")
+        if await self.backend.uses_chip(hass, host):
+            raise HomeAssistantError(f"{self.backend.name} uses this chip as its own radio; it cannot also be a router")
         try:
             await self._ensure_agent(HomeAssistantError)
         except GatewayError as err:
@@ -173,16 +193,16 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
         if agent != "up":
             raise error("openmiio_agent does not serve the gateway's Zigbee chip on TCP 8888")
 
-    async def _refuse_zha_coordinator(self, chip: zigbee.Chip, net: zigbee.Network | None) -> None:
-        """The chip holds ZHA's own network as coordinator (it once was ZHA's radio). The probe has just brought
-        that duplicate coordinator up: reset it at once, then refuse."""
+    async def _refuse_own_coordinator(self, chip: zigbee.Chip, net: zigbee.Network | None) -> None:
+        """The chip holds the network's own network as coordinator (it once was its radio). The probe has just
+        brought that duplicate coordinator up: reset it at once, then refuse."""
         if net and chip.network and zigbee.same_network(chip.network, net) and chip.node_type != "ROUTER":
             try:
                 await asyncio.wait_for(zigbee.reset(self.gateway.host), CHIP_TIMEOUT)
             except Exception as err:  # noqa: BLE001  the refusal below is what matters
                 _LOGGER.warning("Could not reset the chip: %r", err)
             raise HomeAssistantError(
-                f"The chip holds the ZHA network as {chip.node_type} (a copy of ZHA's own network); it was reset, "
+                f"The chip holds a copy of {self.backend.name}'s own network (as {chip.node_type}); it was reset, "
                 "nothing else changed"
             )
 
@@ -192,8 +212,7 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
         async with self.zigbee_lock:
             try:
                 await self._check_chip_reachable()
-                if not self.hass.services.has_service("zha", "permit"):
-                    raise HomeAssistantError("ZHA is not set up")
+                await self.backend.check_ready(self.hass)
                 await self._stop_host()
                 await self._join_locked()
             finally:
@@ -203,9 +222,9 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
         hass, host = self.hass, self.gateway.host
         saved, joining = None, False
         try:
-            net = await zigbee.zha_network(hass)
+            net = await self.backend.network(hass)
             chip = await asyncio.wait_for(zigbee.probe(host), CHIP_TIMEOUT)
-            await self._refuse_zha_coordinator(chip, net)
+            await self._refuse_own_coordinator(chip, net)
             if not chip.is_router_of(net):
                 if chip.node_type == "COORDINATOR":
                     # the gateway's own network: keep it, so switching off can give it back. No backup, no join:
@@ -214,15 +233,15 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
                     _LOGGER.info("Saved the gateway's own Zigbee network before joining: %s", saved)
                 elif chip.network:
                     _LOGGER.warning("The chip was a %s in another network (%s); it is not backed up", chip.node_type, chip.network)
-                await hass.services.async_call("zha", "permit", {"duration": PERMIT_SECONDS}, blocking=True)
+                await self.backend.permit_join(hass, PERMIT_SECONDS)
                 joining = True  # from here the chip may have forgotten its own network
                 try:
                     nwk = await asyncio.wait_for(zigbee.join(host, net), PERMIT_SECONDS + 30)
                 finally:
                     try:
-                        await hass.services.async_call("zha", "permit", {"duration": 0}, blocking=True)
+                        await self.backend.permit_join(hass, 0)
                     except Exception as err:  # noqa: BLE001
-                        _LOGGER.warning("Could not close ZHA pairing: %r", err)
+                        _LOGGER.warning("Could not close %s pairing: %r", self.backend.name, err)
                 _LOGGER.info("Gateway Zigbee chip joined channel %s PAN 0x%04X as router 0x%04X", net.channel, net.pan_id, nwk)
         except BaseException as err:  # also a cancel (HA stopping) in the middle of the join
             joined = False
@@ -245,7 +264,7 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
                 if isinstance(err, (HomeAssistantError, asyncio.CancelledError)):
                     raise
                 raise HomeAssistantError(f"Turning the Zigbee router on failed: {_reason(err)}") from err
-            _LOGGER.warning("The join reported %r but the chip is a router in the ZHA network: keeping it", err)
+            _LOGGER.warning("The join reported %r but the chip is a router in the %s network: keeping it", err, self.backend.name)
         # joined (or already a router): from here on, failures are only warnings
         self._router_fails, self._router_left = 0, False
         self._set_option(True)
@@ -273,12 +292,12 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
         hass, host = self.hass, self.gateway.host
         try:
             try:
-                net = await zigbee.zha_network(hass)
-            except Exception as err:  # noqa: BLE001  ZHA removed: leave whatever network the router is in
-                _LOGGER.warning("ZHA's network is unknown (%r); leaving any network the chip routes for", err)
+                net = await self.backend.network(hass)
+            except Exception as err:  # noqa: BLE001  network gone: leave whatever network the router is in
+                _LOGGER.warning("%s's network is unknown (%r); leaving any network the chip routes for", self.backend.name, err)
                 net = None
             chip = await asyncio.wait_for(zigbee.probe(host), CHIP_TIMEOUT)
-            await self._refuse_zha_coordinator(chip, net)
+            await self._refuse_own_coordinator(chip, net)
             if chip.node_type == "ROUTER" and (net is None or chip.is_router_of(net)):
                 if not await asyncio.wait_for(zigbee.leave(host, net), CHIP_TIMEOUT):
                     raise zigbee.ZigbeeError("the chip was no longer a router")
@@ -289,7 +308,7 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
                 message = f"The gateway's Zigbee chip has its own network back (from `{backup}`), in Xiaomi's app."
             else:
                 message = (
-                    "The gateway's Zigbee chip left the ZHA network. There is no backup of its own network (it had "
+                    f"The gateway's Zigbee chip left the {self.backend.name} network. There is no backup of its own network (it had "
                     "none when it first joined, or joined with version 0.2.x), so it has no network now: pair its "
                     "devices again in Mi Home."
                 )

@@ -213,6 +213,10 @@ class GatewayCoordinator(DataUpdateCoordinator[dict]):
             try:
                 await self._check_chip_reachable()
                 await self.backend.check_ready(self.hass)
+                try:
+                    await self.backend.install(self.hass)
+                except zigbee.ZigbeeError as err:
+                    raise HomeAssistantError(str(err)) from err
                 await self._stop_host()
                 await self._join_locked()
             finally:

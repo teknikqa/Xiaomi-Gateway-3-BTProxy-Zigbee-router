@@ -24,9 +24,7 @@ same broker.
 3. [![Add the integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=gw3_btproxy)
    Enter the gateway's IP address and pick the network the Zigbee router joins: ZHA, or Zigbee2MQTT (then also its
    base topic, `zigbee2mqtt` by default).
-4. For Zigbee2MQTT only: copy [`zigbee2mqtt/gw3_router.mjs`](zigbee2mqtt/gw3_router.mjs) into the
-   `external_converters` folder next to Zigbee2MQTT's `configuration.yaml` and restart Zigbee2MQTT.
-5. On the device "Xiaomi Gateway 3 radios", switch on **Bluetooth proxy**, **Zigbee router**, or both.
+4. On the device "Xiaomi Gateway 3 radios", switch on **Bluetooth proxy**, **Zigbee router**, or both.
 
 ## Use
 
